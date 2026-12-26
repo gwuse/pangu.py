@@ -15,6 +15,17 @@ The engine is CPU-bound regex work, so there is no async API; from async code us
 
 from pangu._cli import cli
 from pangu._core import has_proper_spacing, space_file, space_text
+from pangu._formats import TypographyOptions, space_formatted, space_markdown, space_subtitle
 
 __version__ = "7.0.0"
-__all__ = ["__version__", "cli", "has_proper_spacing", "space_file", "space_text"]
+__all__ = [
+    "TypographyOptions",
+    "__version__",
+    "cli",
+    "has_proper_spacing",
+    "space_file",
+    "space_formatted",
+    "space_markdown",
+    "space_subtitle",
+    "space_text",
+]

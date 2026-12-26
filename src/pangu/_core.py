@@ -468,6 +468,8 @@ def _spacing_hyphens_in_line(line: str) -> str:
 def _fix_bracket_spacing(text: str) -> str:
     # Strip the spaces that earlier rules left just inside a bracket pair: no space after an opening bracket or before a closing bracket
     for pattern, open_bracket, close_bracket in BRACKET_PATTERNS:
+        if open_bracket not in text or close_bracket not in text:
+            continue
 
         def replace(match: re.Match[str], open_bracket: str = open_bracket, close_bracket: str = close_bracket) -> str:
             inner_content = match.group(1)
@@ -482,14 +484,15 @@ def _fix_bracket_spacing(text: str) -> str:
 
 def space_text(text: str) -> str:  # noqa: PLR0915 too-many-statements — the js pipeline runs as one ordered sequence and the order is load-bearing (ADR 0001)
     """Insert whitespace between CJK and half-width characters in ``text``."""
-    if len(text) <= 1 or not ANY_CJK.search(text):
+    if len(text) <= 1 or text.isascii() or not ANY_CJK.search(text):
         return text
 
     new_text = text
 
     # Hide backtick content from the quote rules; the backticks themselves still get spacing
     backtick_manager = PlaceholderReplacer("BACKTICK_CONTENT_", "\ue000", "\ue001")
-    new_text = BACKTICK_CONTENT.sub(lambda match: f"`{backtick_manager.store(match.group(1))}`", new_text)
+    if "`" in new_text:
+        new_text = BACKTICK_CONTENT.sub(lambda match: f"`{backtick_manager.store(match.group(1))}`", new_text)
 
     # Hide every URL from the rules. Attribute values reach space_text() through the HTML step below, so a URL inside href="..." is hidden the same way
     url_manager = PlaceholderReplacer("HTTP_URL_PLACEHOLDER_", "\ue00a", "\ue00b")
@@ -498,7 +501,8 @@ def space_text(text: str) -> str:  # noqa: PLR0915 too-many-statements — the j
         url = _trim_http_url(match.group(0))
         return url_manager.store(url) + match.group(0)[len(url) :]
 
-    new_text = HTTP_URL.sub(replace_http_url, new_text)
+    if "http" in new_text:
+        new_text = HTTP_URL.sub(replace_http_url, new_text)
 
     html_tag_manager = PlaceholderReplacer("HTML_TAG_PLACEHOLDER_", "\ue002", "\ue003")
     mentioned_tag_manager = PlaceholderReplacer("HTML_TAG_MENTION_", "\ue004", "\ue005")
@@ -508,7 +512,7 @@ def space_text(text: str) -> str:  # noqa: PLR0915 too-many-statements — the j
         has_html_tags = True
 
         # Tag names whose closing tag appears anywhere in the text: their opening tags are paired markup
-        closed_tag_names = {closing_tag.group(1).lower() for closing_tag in CLOSING_HTML_TAG.finditer(new_text)}
+        closed_tag_names = {closing_tag.group(1).lower() for closing_tag in CLOSING_HTML_TAG.finditer(new_text)} if "</" in new_text else set()
 
         def replace_html_tag(match: re.Match[str]) -> str:
             tag = match.group(0)
@@ -525,119 +529,162 @@ def space_text(text: str) -> str:  # noqa: PLR0915 too-many-statements — the j
         new_text = HTML_TAG_PATTERN.sub(replace_html_tag, new_text)
 
     # Middle dots go before the spacing rules, which would space a tight \u00b7 as ANS
-    new_text = MIDDLE_DOT.sub("・", new_text)
+    if "\u00b7" in new_text or "\u2022" in new_text or "\u2027" in new_text:
+        new_text = MIDDLE_DOT.sub("・", new_text)
 
     # Dot runs go first, before the single-period rule
-    new_text = DOTS_CJK.sub(r"\1 \2", new_text)
+    if "." in new_text or "\u2026" in new_text:
+        new_text = DOTS_CJK.sub(r"\1 \2", new_text)
 
     # Emoticons go before the punctuation rules, which would read the colon of a letter mouth as a label colon
-    new_text = CJK_EMOTICON.sub(r"\1 \2", new_text)
-    new_text = EMOTICON_CJK.sub(r"\1 \2", new_text)
+    if ":" in new_text:
+        new_text = CJK_EMOTICON.sub(r"\1 \2", new_text)
+        new_text = EMOTICON_CJK.sub(r"\1 \2", new_text)
 
-    new_text = CJK_PUNCTUATION.sub(r"\1\2 ", new_text)
-    new_text = PUNCTUATION_CJK.sub(r"\1 ", new_text)
-    new_text = CJK_TILDE.sub(r"\1\2 ", new_text)
-    new_text = CJK_TILDE_EQUALS.sub(r"\1 \2 ", new_text)
-    new_text = CJK_PERIOD.sub(r"\1\2 ", new_text)
-    new_text = AN_PERIOD_CJK.sub(r"\1\2 \3", new_text)
-    new_text = AN_COLON_CJK.sub(r"\1\2 \3", new_text)
+    if "!" in new_text or ";" in new_text or "," in new_text or "?" in new_text or ":" in new_text:
+        new_text = CJK_PUNCTUATION.sub(r"\1\2 ", new_text)
+    if "!" in new_text or ";" in new_text or "," in new_text or "?" in new_text:
+        new_text = PUNCTUATION_CJK.sub(r"\1 ", new_text)
+    if "~" in new_text:
+        new_text = CJK_TILDE.sub(r"\1\2 ", new_text)
+        new_text = CJK_TILDE_EQUALS.sub(r"\1 \2 ", new_text)
+    if "." in new_text:
+        new_text = CJK_PERIOD.sub(r"\1\2 ", new_text)
+        new_text = AN_PERIOD_CJK.sub(r"\1\2 \3", new_text)
+    if ":" in new_text:
+        new_text = AN_COLON_CJK.sub(r"\1\2 \3", new_text)
 
-    new_text = CJK_QUOTE.sub(r"\1 \2", new_text)
-    new_text = QUOTE_CJK.sub(r"\1 \2", new_text)
-    new_text = FIX_QUOTE_ANY_QUOTE.sub(r"\1\2\3", new_text)
+    has_quotes = '"' in new_text or "`" in new_text or "\u05f4" in new_text
+    if has_quotes:
+        new_text = CJK_QUOTE.sub(r"\1 \2", new_text)
+        new_text = QUOTE_CJK.sub(r"\1 \2", new_text)
+        new_text = FIX_QUOTE_ANY_QUOTE.sub(r"\1\2\3", new_text)
 
-    new_text = QUOTE_AN.sub(r"\1 \2", new_text)
-    new_text = CJK_QUOTE_AN.sub(r"\1\2 \3", new_text)
+    if "\u201d" in new_text:
+        new_text = QUOTE_AN.sub(r"\1 \2", new_text)
+    if '"' in new_text:
+        new_text = CJK_QUOTE_AN.sub(r"\1\2 \3", new_text)
 
-    new_text = FIX_POSSESSIVE_SINGLE_QUOTE.sub(r"\1's", new_text)
+    if "'" in new_text:
+        new_text = FIX_POSSESSIVE_SINGLE_QUOTE.sub(r"\1's", new_text)
 
-    # Quoted pure-CJK content keeps its quotes tight, so hide it before the single-quote rules run
-    single_quote_cjk_manager = PlaceholderReplacer("SINGLE_QUOTE_CJK_PLACEHOLDER_", "\ue006", "\ue007")
+        # Quoted pure-CJK content keeps its quotes tight, so hide it before the single-quote rules run
+        single_quote_cjk_manager = PlaceholderReplacer("SINGLE_QUOTE_CJK_PLACEHOLDER_", "\ue006", "\ue007")
 
-    new_text = SINGLE_QUOTE_PURE_CJK.sub(lambda match: single_quote_cjk_manager.store(match.group(0)), new_text)
+        new_text = SINGLE_QUOTE_PURE_CJK.sub(lambda match: single_quote_cjk_manager.store(match.group(0)), new_text)
 
-    new_text = CJK_SINGLE_QUOTE_BUT_POSSESSIVE.sub(r"\1 \2", new_text)
-    new_text = SINGLE_QUOTE_CJK.sub(r"\1 \2", new_text)
+        new_text = CJK_SINGLE_QUOTE_BUT_POSSESSIVE.sub(r"\1 \2", new_text)
+        new_text = SINGLE_QUOTE_CJK.sub(r"\1 \2", new_text)
 
-    new_text = single_quote_cjk_manager.restore(new_text)
+        new_text = single_quote_cjk_manager.restore(new_text)
 
     # HASH_ANS_CJK_HASH pattern needs at least 5 characters
-    if len(new_text) >= 5:  # noqa: PLR2004 magic-value-comparison — the 5 is the pattern's own minimum width, as in js
-        new_text = HASH_ANS_CJK_HASH.sub(r"\1 \2\3\4 \5", new_text)
-    new_text = CJK_HASH.sub(r"\1 \2", new_text)
-    new_text = HASH_CJK.sub(r"\1 \3", new_text)
+    if "#" in new_text:
+        if len(new_text) >= 5:  # noqa: PLR2004 magic-value-comparison — the 5 is the pattern's own minimum width, as in js
+            new_text = HASH_ANS_CJK_HASH.sub(r"\1 \2\3\4 \5", new_text)
+        new_text = CJK_HASH.sub(r"\1 \2", new_text)
+        new_text = HASH_CJK.sub(r"\1 \3", new_text)
 
     # Protect compound words from operator spacing
     compound_word_manager = PlaceholderReplacer("COMPOUND_WORD_PLACEHOLDER_", "\ue008", "\ue009")
 
-    new_text = COMPOUND_WORD_PATTERN.sub(lambda match: compound_word_manager.store(match.group(0)), new_text)
+    if "-" in new_text:
+        new_text = COMPOUND_WORD_PATTERN.sub(lambda match: compound_word_manager.store(match.group(0)), new_text)
 
     # Single-letter grades run before the general operator rules so A+CJK becomes A+ CJK, not A + CJK
-    new_text = SINGLE_LETTER_GRADE_CJK.sub(r"\1\2 \3", new_text)
+    if "+" in new_text or "-" in new_text or "*" in new_text:
+        new_text = SINGLE_LETTER_GRADE_CJK.sub(r"\1\2 \3", new_text)
 
     # Affix readings run before the operator rules so the symbol stays attached to its half-width side
-    new_text = CJK_SIGN_DIGIT.sub(r"\1 \2\3", new_text)
-    new_text = CJK_HYPHEN_FLAG.sub(r"\1 \2\3", new_text)
-    new_text = DIGIT_PLUS_CJK.sub(r"\1\2 \3", new_text)
+    if "+" in new_text:
+        new_text = CJK_SIGN_DIGIT.sub(r"\1 \2\3", new_text)
+        new_text = DIGIT_PLUS_CJK.sub(r"\1\2 \3", new_text)
 
-    # Plus reading is per line: a plus in direct contact with CJK makes every undecided plus on the line a separator with spaces on both sides, as in telecom bundle plans that chain products with +
-    # A decided plus keeps its reading: space-adjacent, affix-attached (100+, +886), or in a ++ run (C++). A line with no CJK contact keeps its joiner tokens tight (A+B, 5+5)
-    # It runs right after the affixes and before the operator rules, so a CJK+A contact flips the line's joiners like a CJK+CJK contact does (CJK+A+A reads CJK + A + A)
-    # Name suffixes are recognized here so their CJK contact still decides the line's other pluses (Disney+CJK A+B)
-    new_text = "\n".join(_spacing_pluses_in_line(line, compound_word_manager) for line in new_text.split("\n"))
+        # Plus reading is per line: a plus in direct contact with CJK makes every undecided plus on the line a separator with spaces on both sides, as in telecom bundle plans that chain products with +
+        # A decided plus keeps its reading: space-adjacent, affix-attached (100+, +886), or in a ++ run (C++). A line with no CJK contact keeps its joiner tokens tight (A+B, 5+5)
+        # It runs right after the affixes and before the operator rules, so a CJK+A contact flips the line's joiners like a CJK+CJK contact does (CJK+A+A reads CJK + A + A)
+        # Name suffixes are recognized here so their CJK contact still decides the line's other pluses (Disney+CJK A+B)
+        if PLUS_CJK_CONTACT.search(new_text):
+            new_text = "\n".join(_spacing_pluses_in_line(line, compound_word_manager) for line in new_text.split("\n"))
+        else:
+            new_text = RIGHT_BRACKET_PLUS_FULL_WIDTH_LEFT_BRACKET.sub(" +", new_text)
 
-    # Hyphen reading is per line and runs before the operator rules space the CJK contact away
-    new_text = "\n".join(_spacing_hyphens_in_line(line) for line in new_text.split("\n"))
+    if "-" in new_text:
+        new_text = CJK_HYPHEN_FLAG.sub(r"\1 \2\3", new_text)
+        # Hyphen reading is per line and runs before the operator rules space the CJK contact away
+        if HYPHEN_CJK_CONTACT.search(new_text):
+            new_text = "\n".join(_spacing_hyphens_in_line(line) for line in new_text.split("\n"))
 
-    new_text = CJK_OPERATOR_ANS.sub(r"\1 \2 \3", new_text)
-    new_text = _sub_ans_operator_cjk(new_text)
+    if "*" in new_text or "-" in new_text or "=" in new_text or "&" in new_text:
+        new_text = CJK_OPERATOR_ANS.sub(r"\1 \2 \3", new_text)
+        new_text = _sub_ans_operator_cjk(new_text)
 
-    new_text = CJK_LESS_THAN.sub(r"\1 \2 \3", new_text)
-    new_text = LESS_THAN_CJK.sub(r"\1 \2 \3", new_text)
-    new_text = CJK_GREATER_THAN.sub(r"\1 \2 \3", new_text)
-    new_text = GREATER_THAN_CJK.sub(r"\1 \2 \3", new_text)
+    if "<" in new_text:
+        new_text = CJK_LESS_THAN.sub(r"\1 \2 \3", new_text)
+        new_text = LESS_THAN_CJK.sub(r"\1 \2 \3", new_text)
+    if ">" in new_text:
+        new_text = CJK_GREATER_THAN.sub(r"\1 \2 \3", new_text)
+        new_text = GREATER_THAN_CJK.sub(r"\1 \2 \3", new_text)
 
-    new_text = CJK_UNIX_ABSOLUTE_FILE_PATH.sub(r"\1 \2", new_text)
-    new_text = CJK_UNIX_RELATIVE_FILE_PATH.sub(r"\1 \2", new_text)
-    new_text = CJK_WINDOWS_PATH.sub(r"\1 \2", new_text)
+    if "/" in new_text:
+        new_text = CJK_UNIX_ABSOLUTE_FILE_PATH.sub(r"\1 \2", new_text)
+        new_text = CJK_UNIX_RELATIVE_FILE_PATH.sub(r"\1 \2", new_text)
+        new_text = UNIX_ABSOLUTE_FILE_PATH_SLASH_CJK.sub(r"\1 \2", new_text)
+        new_text = UNIX_RELATIVE_FILE_PATH_SLASH_CJK.sub(r"\1 \2", new_text)
 
-    new_text = UNIX_ABSOLUTE_FILE_PATH_SLASH_CJK.sub(r"\1 \2", new_text)
-    new_text = UNIX_RELATIVE_FILE_PATH_SLASH_CJK.sub(r"\1 \2", new_text)
+    if ":\\" in new_text:
+        new_text = CJK_WINDOWS_PATH.sub(r"\1 \2", new_text)
 
-    new_text = "\n".join(_spacing_pipes_in_line(line) for line in new_text.split("\n"))
+    if "|" in new_text and PIPE_CJK_CONTACT.search(new_text):
+        new_text = "\n".join(_spacing_pipes_in_line(line) for line in new_text.split("\n"))
 
     # A pipe/plus separator space can land just inside a closing quote; re-strip so the first pass already emits what a second pass would (idempotency)
-    new_text = FIX_QUOTE_ANY_QUOTE.sub(r"\1\2\3", new_text)
+    if has_quotes:
+        new_text = FIX_QUOTE_ANY_QUOTE.sub(r"\1\2\3", new_text)
 
-    new_text = compound_word_manager.restore(new_text)
+    if compound_word_manager.index:
+        new_text = compound_word_manager.restore(new_text)
 
-    new_text = CJK_LEFT_BRACKET.sub(r"\1 \2", new_text)
-    new_text = RIGHT_BRACKET_CJK.sub(r"\1 \2", new_text)
-    new_text = ANS_CJK_LEFT_BRACKET_ANY_RIGHT_BRACKET.sub(r"\1 \2\3\4", new_text)
-    new_text = LEFT_BRACKET_ANY_RIGHT_BRACKET_ANS_CJK.sub(r"\1\2\3 \4", new_text)
-    new_text = _sub_ans_cjk_right_quote_any_right_quote(new_text)
+    if "(" in new_text or "[" in new_text or "{" in new_text or "<" in new_text or ">" in new_text or "\u201c" in new_text:
+        new_text = CJK_LEFT_BRACKET.sub(r"\1 \2", new_text)
+    if ")" in new_text or "]" in new_text or "}" in new_text or "<" in new_text or ">" in new_text or "\u201d" in new_text:
+        new_text = RIGHT_BRACKET_CJK.sub(r"\1 \2", new_text)
+    if "\u201c" in new_text and "\u201d" in new_text:
+        new_text = ANS_CJK_LEFT_BRACKET_ANY_RIGHT_BRACKET.sub(r"\1 \2\3\4", new_text)
+        new_text = LEFT_BRACKET_ANY_RIGHT_BRACKET_ANS_CJK.sub(r"\1\2\3 \4", new_text)
+    if "\u201d" in new_text:
+        new_text = _sub_ans_cjk_right_quote_any_right_quote(new_text)
 
-    new_text = _sub_an_left_bracket(new_text)
-    new_text = RIGHT_BRACKET_AN.sub(r"\1 \2", new_text)
+    if "(" in new_text or "[" in new_text or "{" in new_text:
+        new_text = _sub_an_left_bracket(new_text)
+    if ")" in new_text or "]" in new_text or "}" in new_text:
+        new_text = RIGHT_BRACKET_AN.sub(r"\1 \2", new_text)
 
     new_text = _sub_cjk_ans(new_text)
     new_text = ANS_CJK.sub(r"\1 \2", new_text)
 
-    new_text = S_A.sub(r"\1 \2", new_text)
-    new_text = COPYRIGHT_DIGIT.sub(r"\1 \2", new_text)
+    if "%" in new_text:
+        new_text = S_A.sub(r"\1 \2", new_text)
+    if "\u00a9" in new_text:
+        new_text = COPYRIGHT_DIGIT.sub(r"\1 \2", new_text)
 
     new_text = _fix_bracket_spacing(new_text)
 
     # Restore HTML tags from placeholders (only if HTML processing occurred)
     if has_html_tags:
-        new_text = CJK_HTML_TAG_MENTION.sub(r"\1 ", new_text)
-        new_text = HTML_TAG_MENTION_CJK.sub(r" \1", new_text)
-        new_text = mentioned_tag_manager.restore(new_text)
-        new_text = html_tag_manager.restore(new_text)
+        if mentioned_tag_manager.index:
+            new_text = CJK_HTML_TAG_MENTION.sub(r"\1 ", new_text)
+            new_text = HTML_TAG_MENTION_CJK.sub(r" \1", new_text)
+            new_text = mentioned_tag_manager.restore(new_text)
+        if html_tag_manager.index:
+            new_text = html_tag_manager.restore(new_text)
 
-    new_text = CJK_HTTP_URL.sub(r"\1 ", new_text)
-    new_text = url_manager.restore(new_text)
-    return backtick_manager.restore(new_text)
+    if url_manager.index:
+        new_text = CJK_HTTP_URL.sub(r"\1 ", new_text)
+        new_text = url_manager.restore(new_text)
+    if backtick_manager.index:
+        return backtick_manager.restore(new_text)
+    return new_text
 
 
 def has_proper_spacing(text: str) -> bool:
@@ -647,5 +694,12 @@ def has_proper_spacing(text: str) -> bool:
 
 def space_file(path: str | os.PathLike[str], *, encoding: str = "utf-8") -> str:
     """Read the file at ``path`` and return its content with spacing applied."""
-    # Decode bytes directly, not read_text(): text mode's universal newlines would rewrite \r\n and \r to \n, while js readFileSync preserves line endings
-    return space_text(Path(path).read_bytes().decode(encoding))
+    raw = Path(path).read_bytes()
+    if encoding.lower() == "auto":
+        from pangu._encoding import detect_and_decode  # noqa: PLC0415
+
+        decoded = detect_and_decode(raw, encoding="auto").text
+    else:
+        # Decode bytes directly, not read_text(): text mode's universal newlines would rewrite \r\n and \r to \n, while js readFileSync preserves line endings
+        decoded = raw.decode(encoding)
+    return space_text(decoded)

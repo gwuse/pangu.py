@@ -173,9 +173,24 @@ def test_missing_file_raises(tmp_path):
 def test_broken_pipe_does_not_stack_trace(tmp_path):
     # `pangu -f big.txt | head` must not stack-trace: force a real SIGPIPE with
     # output far larger than the OS pipe buffer
+    import shutil
+
     big_file = tmp_path / "big.txt"
     big_file.write_text("中文abc\n" * 100_000, encoding="utf-8")
-    script = f'"{sys.executable}" -m pangu -f "{big_file}" | head -c 8'
-    result = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)
-    assert result.returncode == 0
-    assert "Traceback" not in result.stderr
+    if shutil.which("sh"):
+        script = f'"{sys.executable}" -m pangu -f "{big_file}" | head -c 8'
+        result = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)
+        assert result.returncode == 0
+        assert "Traceback" not in result.stderr
+    else:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "pangu", "-f", str(big_file)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert proc.stdout is not None and proc.stderr is not None
+        proc.stdout.read(8)
+        proc.stdout.close()
+        stderr = proc.stderr.read().decode("utf-8", errors="replace")
+        proc.wait(timeout=10)
+        assert "Traceback" not in stderr
